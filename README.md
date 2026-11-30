@@ -108,6 +108,44 @@ The above call will send the message `Test data: itworks123` to the defined Matr
 
 **Note:** Endpoints use a simplified URL structure without HTTP method prefixes (e.g., `/endpointname` instead of `/post/endpointname`). The allowed HTTP methods are determined by the endpoint configuration in your YAML file.
 
+## Per-value templates
+
+One endpoint can render a different template depending on a value in the payload. Set `template_key` to the path of
+that value and add a `templates` map keyed by its possible values. When the value has no entry (or `template_key` is
+unset), `template` is used. Each template only needs the variables its own payloads carry, so a field that is `null`
+for one kind of event no longer makes every message fail.
+
+Example for Seerr/Jellyseerr/Overseerr webhooks, which send `notification_type` and set `request`, `issue` and
+`comment` to `null` when an event has none:
+
+```yaml
+endpoints:
+  seerr:
+    notice: true
+    room_id: '!......@.....'
+    format: JSON
+    methods:
+      - POST
+    template_key: notification_type
+    template: |
+      **${event}**: ${subject}
+    templates:
+      MEDIA_PENDING: &requested |
+        **${event}**: ${subject}
+
+        Requested by ${request.requestedBy_username}
+      MEDIA_APPROVED: *requested
+      MEDIA_AVAILABLE: *requested
+      ISSUE_CREATED: |
+        **${event}**: ${subject}
+
+        ${issue.issue_type} issue reported by ${issue.reportedBy_username}: ${message}
+      ISSUE_COMMENT: |
+        **${event}**: ${subject}
+
+        ${comment.commentedBy_username}: ${comment.comment_message}
+```
+
 ## Bearer Token Authentication
 
 When `enable_bearer_auth: true` is set in your configuration, POST endpoints can accept tokens via the `Authorization` header using the Bearer scheme. This is useful for:

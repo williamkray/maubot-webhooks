@@ -88,25 +88,36 @@ class WebhookBot(Plugin):
         else:
             return None
 
-    def format_message(self, endpoint: dict, lookup: Callable[[str], any]) -> str:
-        template = endpoint.get('template')
+    def select_template(self, endpoint: dict, lookup: Callable[[str], any]) -> str:
+        """
+        Pick the template for a request. If the endpoint defines `template_key` (a payload path,
+        e.g. `notification_type`) and a `templates` map, the template whose key equals that
+        value is used; otherwise (key absent, or no matching entry) `template` is the fallback.
+        """
+        templates = endpoint.get('templates')
+        key = endpoint.get('template_key')
+        if templates and key:
+            value = lookup(key)
+            if value is not None and value in templates:
+                return templates[value]
+        return endpoint.get('template') or ''
 
-        params = self.param_matcher.findall(template)
+    def format_message(self, endpoint: dict, lookup: Callable[[str], any]) -> tuple[Optional[str], list[str]]:
+        """Render the endpoint's template. Returns (message, []) or (None, missing variable names)."""
+        template = self.select_template(endpoint, lookup)
         msg_content = template
         missing_vars = []
 
-        for param_name in params:
+        for param_name in self.param_matcher.findall(template):
             replacement = lookup(param_name)
             if replacement is None:
-                replacement = '(???)'
                 missing_vars.append(param_name)
+                continue
             msg_content = msg_content.replace(f'${{{param_name}}}', replacement)
 
-        # If any variables are missing, return None to trigger error handling
         if missing_vars:
-            return None
-        
-        return msg_content
+            return None, missing_vars
+        return msg_content, []
 
     @web.get("/{endpoint}")
     async def execute_get(self, req: Request) -> Response:
@@ -152,14 +163,8 @@ class WebhookBot(Plugin):
             value = req.query.get(key)
             return value
 
-        msg = self.format_message(endpoint, lookup)
+        msg, missing_vars = self.format_message(endpoint, lookup)
         if msg is None:
-            # Template variables are missing
-            missing_vars = []
-            for param_name in self.param_matcher.findall(endpoint.get('template', '')):
-                if req.query.get(param_name) is None:
-                    missing_vars.append(param_name)
-            
             error_msg = f"Missing template variables: {', '.join(missing_vars)}\n\nQuery parameters:\n```\n{query_params}\n```"
             await self._send_error_message(endpoint, endpoint_name, error_msg)
             return Response(status=500)
@@ -229,14 +234,8 @@ class WebhookBot(Plugin):
                 return pointer
 
             try:
-                msg = self.format_message(endpoint, lookup_json)
+                msg, missing_vars = self.format_message(endpoint, lookup_json)
                 if msg is None:
-                    # Template variables are missing
-                    missing_vars = []
-                    for param_name in self.param_matcher.findall(endpoint.get('template', '')):
-                        if lookup_json(param_name) is None:
-                            missing_vars.append(param_name)
-                    
                     error_msg = f"Missing template variables: {', '.join(missing_vars)}\n\nParsed JSON:\n```json\n{json.dumps(data, indent=2)}\n```"
                     await self._send_error_message(endpoint, endpoint_name, error_msg)
                     return Response(status=500)
@@ -246,13 +245,8 @@ class WebhookBot(Plugin):
                 await self._send_error_message(endpoint, endpoint_name, f"Error formatting message: {e}\n\nParsed JSON:\n```json\n{json.dumps(data, indent=2)}\n```")
                 return Response(status=500)
         else:
-            msg = self.format_message(endpoint, lambda x: None)
+            msg, missing_vars = self.format_message(endpoint, lambda x: None)
             if msg is None:
-                # Template variables are missing for non-JSON endpoints
-                missing_vars = []
-                for param_name in self.param_matcher.findall(endpoint.get('template', '')):
-                    missing_vars.append(param_name)
-                
                 error_msg = f"Missing template variables: {', '.join(missing_vars)}\n\nThis endpoint does not support template variables."
                 await self._send_error_message(endpoint, endpoint_name, error_msg)
                 return Response(status=500)
